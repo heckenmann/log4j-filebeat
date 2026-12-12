@@ -1,0 +1,15 @@
+version: 2
+updates:
+  - package-ecosystem: "maven"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      log4j:
+        applies-to: "version-updates"
+        patterns:
+          - "org.apache.logging.log4j:*"
+      log4j-security:
+        applies-to: "security-updates"
+        patterns:
+          - "org.apache.logging.log4j:*"
