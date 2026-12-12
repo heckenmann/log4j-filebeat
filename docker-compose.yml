@@ -1,43 +1,51 @@
----
-version: "3.5"
-
-volumes:
-  elasticsearch-volume:
-    driver: local
-  log-volume:
-    driver: local
-
 services:
   log-producer:
-    build: ./
+    build: .
     environment:
-      - LOG_PATH=/var/log/mylogger
+      LOG_PATH: /var/log/mylogger
     volumes:
       - log-volume:/var/log/mylogger
-      - ./log4j2.properties:/opt/logger/log4j2.properties
+      - ./log4j2.properties:/opt/logger/log4j2.properties:ro
+
   elasticsearch:
-    image: container-registry.elastic.co/elasticsearch/elasticsearch-oss:7.6.2
-    hostname: elasticsearch
+    image: docker.elastic.co/elasticsearch/elasticsearch:${STACK_VERSION:-9.6.0}
     environment:
-      - discovery.type=single-node
-      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      node.store.allow_mmap: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
     volumes:
       - elasticsearch-volume:/usr/share/elasticsearch/data
-    ulimits:
-      memlock:
-        soft: -1
-        hard: -1
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s"]
+      interval: 5s
+      timeout: 8s
+      retries: 24
+      start_period: 15s
+
   filebeat:
-    image: container-registry.elastic.co/beats/filebeat-oss:7.6.2
-    environment:
-      - setup.kibana.host=kibana:5601
-      - LOG_PATH=/var/log/mylogger
+    image: docker.elastic.co/beats/filebeat:${STACK_VERSION:-9.6.0}
+    user: root
+    command: ["filebeat", "-e", "--strict.perms=false"]
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
     volumes:
-      - log-volume:/var/log/mylogger
-      - ./filebeat.yml:/usr/share/filebeat/filebeat.yml
+      - log-volume:/var/log/mylogger:ro
+      - filebeat-data:/usr/share/filebeat/data
+      - ./filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+
   kibana:
-    image: container-registry.elastic.co/kibana/kibana-oss:7.6.2
+    image: docker.elastic.co/kibana/kibana:${STACK_VERSION:-9.6.0}
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
     ports:
       - "5601:5601"
     environment:
-      - "ELASTICSEARCH_HOSTS=http://elasticsearch:9200"
+      ELASTICSEARCH_HOSTS: '["http://elasticsearch:9200"]'
+
+volumes:
+  elasticsearch-volume:
+  log-volume:
+  filebeat-data:
