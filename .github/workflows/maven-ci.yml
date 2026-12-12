@@ -25,3 +25,14 @@ jobs:
         run: mvn --batch-mode --no-transfer-progress clean verify
       - name: Check packaged logger output
         run: python3 scripts/smoke-json-logger.py
+
+  compose-smoke:
+    name: Docker Compose demo
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify Log4j to Elasticsearch
+        run: bash scripts/smoke-compose.sh

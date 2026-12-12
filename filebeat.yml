@@ -1,24 +1,18 @@
-filebeat.config:
-  modules:
-    path: ${path.config}/modules.d/*.yml
-    reload.enabled: false
-
 filebeat.inputs:
-  - type: log
-    enabled: true
+  - type: filestream
+    id: log4j-json-demo
     paths:
-      - ${LOG_PATH}/*.json
-    fields_under_root: false
-    json.add_error_key: true
+      - /var/log/mylogger/*.json
+    parsers:
+      - ndjson:
+          target: json
+          add_error_key: true
 
 processors:
   - timestamp:
       field: json.timeMillis
       layouts:
         - UNIX_MS
-        - UNIX
-      test:
-        - 1589117576765
 
 output.elasticsearch:
-  hosts: elasticsearch:9200
+  hosts: ["http://elasticsearch:9200"]
