@@ -72,23 +72,22 @@ jobs:
           # requires the branch to be up to date at the actual merge.
           if ! gh api graphql -f query='
             query($owner:String!,$repo:String!) {
-              repository(owner:$owner,name:$repo) {
-                autoMergeAllowed
-                ref(qualifiedName:"refs/heads/master") {
-                  branchProtectionRule {
-                    requiresStatusChecks
-                    requiresStrictStatusChecks
-                    requiredStatusCheckContexts
-                  }
-                }
-              }
+              repository(owner:$owner,name:$repo) { autoMergeAllowed }
             }' -F owner="${GH_REPO%/*}" -F repo="${GH_REPO#*/}" | jq -e '
-              .data.repository as $repo | $repo.ref.branchProtectionRule as $rule
-              | $repo.autoMergeAllowed and $rule.requiresStatusChecks and $rule.requiresStrictStatusChecks
-              and ($rule.requiredStatusCheckContexts | index("Maven build and JSON smoke test") != null)
-              and ($rule.requiredStatusCheckContexts | index("Docker Compose demo") != null)
+              .data.repository.autoMergeAllowed == true
             ' >/dev/null; then
-            echo "::error::Enable repository auto-merge and require both up-to-date Maven CI checks on master."
+            echo "::error::Enable Allow auto-merge in the repository settings."
+            exit 1
+          fi
+          if ! gh api "repos/$GH_REPO/rules/branches/master" | jq -e '
+          any(.[]; .type == "required_status_checks"
+                      and .parameters.strict_required_status_checks_policy == true
+                      and ([.parameters.required_status_checks[]
+                        | select(.integration_id == 15368) | .context]
+                        | (index("Maven build and JSON smoke test") != null)
+                          and (index("Docker Compose demo") != null)))
+          ' >/dev/null; then
+            echo "::error::Require both up-to-date GitHub Actions Maven CI checks in an active master ruleset."
             exit 1
           fi
           gh pr merge "$PR_NUMBER" --auto --squash --match-head-commit "$head"
