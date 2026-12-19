@@ -1,0 +1,94 @@
+name: Dependabot auto-merge
+
+on:
+  pull_request_target:
+    branches: [master]
+    types: [opened, reopened, synchronize]
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Existing Dependabot pull request number
+        required: true
+        type: number
+
+permissions: {}
+
+jobs:
+  enable:
+    if: github.event_name == 'workflow_dispatch' || github.actor_id == '49699333'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number || inputs.pull_request }}
+    steps:
+      # No checkout or execution of PR contents in this privileged workflow.
+      - name: Validate Dependabot update and enable GitHub auto-merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          info="$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER")"
+          if ! jq -e --arg repo "$GH_REPO" '
+              .state == "open" and (.draft | not)
+              and .user.login == "dependabot[bot]" and .user.id == 49699333
+              and .base.ref == "master" and .base.repo.full_name == $repo
+              and .head.repo.full_name == $repo and (.head.ref | startswith("dependabot/"))
+              and .commits == 1 and .changed_files == 1
+            ' <<<"$info" >/dev/null; then
+            echo "Not a qualifying Dependabot update."
+            exit 0
+          fi
+          head="$(jq -er .head.sha <<<"$info")"
+          if ! gh api "repos/$GH_REPO/commits/$head" | jq -e '
+              .author.id == 49699333 and .commit.verification.verified
+            ' >/dev/null; then
+            echo "Latest commit is not verified as Dependabot authored."
+            exit 0
+          fi
+          if ! gh api "repos/$GH_REPO/pulls/$PR_NUMBER/files" | python3 -c '
+          import json, re, sys
+          files = json.load(sys.stdin)
+          if len(files) != 1 or files[0]["filename"] != "pom.xml" or files[0]["status"] != "modified":
+              sys.exit(1)
+          changes = [line for line in files[0].get("patch", "").splitlines() if line.startswith(("+", "-"))]
+          versions = [re.fullmatch(r"([+-])\s*<version>([0-9]+(?:\.[0-9]+)+)</version>\s*", line)
+                      for line in changes]
+          if not versions or len(versions) % 2 or not all(versions):
+              sys.exit(1)
+          for old, new in zip(versions[::2], versions[1::2]):
+              before, after = (tuple(map(int, item[2].split("."))) for item in (old, new))
+              if old[1] != "-" or new[1] != "+" or before[0] != after[0] or before >= after:
+                  sys.exit(1)
+          '; then
+            echo "Not limited to stable, same-major Maven version increases."
+            exit 0
+          fi
+          # Refuse even a green PR unless GitHub enforces the two checks and
+          # requires the branch to be up to date at the actual merge.
+          if ! gh api graphql -f query='
+            query($owner:String!,$repo:String!) {
+              repository(owner:$owner,name:$repo) {
+                autoMergeAllowed
+                ref(qualifiedName:"refs/heads/master") {
+                  branchProtectionRule {
+                    requiresStatusChecks
+                    requiresStrictStatusChecks
+                    requiredStatusCheckContexts
+                  }
+                }
+              }
+            }' -F owner="${GH_REPO%/*}" -F repo="${GH_REPO#*/}" | jq -e '
+              .data.repository as $repo | $repo.ref.branchProtectionRule as $rule
+              | $repo.autoMergeAllowed and $rule.requiresStatusChecks and $rule.requiresStrictStatusChecks
+              and ($rule.requiredStatusCheckContexts | index("Maven build and JSON smoke test") != null)
+              and ($rule.requiredStatusCheckContexts | index("Docker Compose demo") != null)
+            ' >/dev/null; then
+            echo "::error::Enable repository auto-merge and require both up-to-date Maven CI checks on master."
+            exit 1
+          fi
+          gh pr merge "$PR_NUMBER" --auto --squash --match-head-commit "$head"
